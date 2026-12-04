@@ -38,12 +38,12 @@ if ADMIN_TELEGRAM_ID.isdigit():
     ADMIN_IDS.add(int(ADMIN_TELEGRAM_ID))
 
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
-ONLYFANS_INVITE_LINK = os.getenv("ONLYFANS_INVITE_LINK", "https://t.me/+YourOnlyfansInviteLink").strip()
+ONLYFANS_INVITE_LINK = os.getenv("ONLYFANS_INVITE_LINK", "https://t.me/+9w6mCWfwd9VkODY9").strip()
 PAYMENT_TEXT = os.getenv(
     "PAYMENT_TEXT",
     "KBZPay / WavePay ဖြင့် ငွေလွှဲပြီးနောက် Screenshot ပုံကို Bot Chat ထဲသို့ တိုက်ရိုက်ပို့ပေးပါ။"
 )
-PRIVATE_CHANNEL_ID = os.getenv("PRIVATE_CHANNEL_ID", "").strip()
+PRIVATE_CHANNEL_ID = os.getenv("PRIVATE_CHANNEL_ID", "-1005736379080").strip()
 DB_PATH = os.getenv("DB_PATH", "onyx_store.db")
 PORT = int(os.getenv("PORT", "8080"))
 
