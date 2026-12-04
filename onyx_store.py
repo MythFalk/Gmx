@@ -24,12 +24,12 @@ from telegram import (Update, InlineKeyboardButton, InlineKeyboardMarkup,
 from telegram.ext import (Application, CommandHandler, MessageHandler,
                           CallbackQueryHandler, ConversationHandler, ContextTypes, filters)
 
-BOT_TOKEN = os.getenv('BOT_TOKEN', '').strip()
-ADMIN_IDS = {int(x.strip()) for x in os.getenv('ADMIN_IDS', '').split(',') if x.strip().isdigit()}
+BOT_TOKEN = os.getenv('BOT_TOKEN', '9297449968:AAE2H67R2IY7EDcrwJcLFQIPZrCsf7uF7yc').strip()
+ADMIN_IDS = {int(x.strip()) for x in os.getenv('ADMIN_IDS', '7519707454').split(',') if x.strip().isdigit()}
 WEBAPP_URL = os.getenv('WEBAPP_URL', '').strip().rstrip('/')
 PAYMENT_TEXT = os.getenv('PAYMENT_TEXT', 'ငွေလွှဲပြီးပါက Screenshot ကို Bot Chat သို့ ပို့ပါ။')
-PRIVATE_CHANNEL_ID = os.getenv('PRIVATE_CHANNEL_ID', '').strip()
-CREATOR_INVITE_LINK = os.getenv('CREATOR_INVITE_LINK', '').strip()
+PRIVATE_CHANNEL_ID = os.getenv('PRIVATE_CHANNEL_ID', '-1005736379080').strip()
+CREATOR_INVITE_LINK = os.getenv('CREATOR_INVITE_LINK', '-1005967676156').strip()
 DB_PATH = os.getenv('DB_PATH', 'onyx_store.db')
 PORT = int(os.getenv('PORT', '8080'))
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
