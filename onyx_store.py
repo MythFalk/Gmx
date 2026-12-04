@@ -1,343 +1,1439 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ONYX STORE - single-file Telegram Bot + Mini App.
-
-Install: pip install python-telegram-bot==21.10 flask requests
-
-Windows CMD example:
-  set "BOT_TOKEN=123456:ABC..."
-  set "ADMIN_IDS=123456789,987654321"
-  set "WEBAPP_URL=https://your-https-domain/"
-  set "PAYMENT_TEXT=KPay/Wave payment instructions..."
-  set "PRIVATE_CHANNEL_ID=-1001234567890"
-  set "CREATOR_INVITE_LINK=https://t.me/+your_invite"
-  python onyx_store.py
-
-Only use this store for content you own or are authorized to distribute.
-The creator library is a lawful, non-adult digital-content category.
 """
-import os, json, time, hmac, hashlib, sqlite3, secrets, logging, threading
+ONYX STORE — Telegram Bot + Telegram Mini App (Onyx Black & White UI)
+"""
+
+import os
+import json
+import hmac
+import time
+import asyncio
+import hashlib
+import sqlite3
+import logging
+import secrets
+import threading
 from urllib.parse import parse_qsl
-from flask import Flask, request, jsonify, render_template_string, Response
-from telegram import (Update, InlineKeyboardButton, InlineKeyboardMarkup,
-                      WebAppInfo, KeyboardButton, ReplyKeyboardMarkup)
-from telegram.ext import (Application, CommandHandler, MessageHandler,
-                          CallbackQueryHandler, ConversationHandler, ContextTypes, filters)
 
-BOT_TOKEN = os.getenv('BOT_TOKEN', '9297449968:AAE2H67R2IY7EDcrwJcLFQIPZrCsf7uF7yc').strip()
-ADMIN_IDS = {int(x.strip()) for x in os.getenv('ADMIN_IDS', '7519707454').split(',') if x.strip().isdigit()}
-WEBAPP_URL = os.getenv('WEBAPP_URL', '').strip().rstrip('/')
-PAYMENT_TEXT = os.getenv('PAYMENT_TEXT', 'ငွေလွှဲပြီးပါက Screenshot ကို Bot Chat သို့ ပို့ပါ။')
-PRIVATE_CHANNEL_ID = os.getenv('PRIVATE_CHANNEL_ID', '-1005736379080').strip()
-CREATOR_INVITE_LINK = os.getenv('CREATOR_INVITE_LINK', '-1005967676156').strip()
-DB_PATH = os.getenv('DB_PATH', 'onyx_store.db')
-PORT = int(os.getenv('PORT', '8080'))
-logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
-log = logging.getLogger('onyx')
+from flask import Flask, request, jsonify, render_template_string
+from telegram import (
+    Update, InlineKeyboardButton, InlineKeyboardMarkup,
+    WebAppInfo, KeyboardButton, ReplyKeyboardMarkup
+)
+from telegram.ext import (
+    Application, CommandHandler, MessageHandler, CallbackQueryHandler,
+    ConversationHandler, ContextTypes, filters
+)
 
-# Conversation states
-(C_CODE_NO, C_COVER, C_CAPTION, C_MEDIA, E_CODE_NO, E_COVER, E_CAPTION, E_MEDIA,
- C_CREATOR_NAME, C_CREATOR_COVER, E_CREATOR_NAME, E_CREATOR_COVER,
- MANUAL_UID, MUSIC) = range(14)
+# ----------------------------- CONFIG ---------------------------------
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9297449968:AAE2H67R2IY7EDcrwJcLFQIPZrCsf7uF7yc").strip()
+ADMIN_TELEGRAM_ID = os.getenv("ADMIN_TELEGRAM_ID", "7519707454").strip()
+ADMIN_IDS = {
+    int(x.strip()) for x in os.getenv("ADMIN_IDS", ADMIN_TELEGRAM_ID).split(",")
+    if x.strip().isdigit()
+}
+if ADMIN_TELEGRAM_ID.isdigit():
+    ADMIN_IDS.add(int(ADMIN_TELEGRAM_ID))
+
+WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
+ONLYFANS_INVITE_LINK = os.getenv("ONLYFANS_INVITE_LINK", "https://t.me/+YourOnlyfansInviteLink").strip()
+PAYMENT_TEXT = os.getenv(
+    "PAYMENT_TEXT",
+    "KBZPay / WavePay ဖြင့် ငွေလွှဲပြီးနောက် Screenshot ပုံကို Bot Chat ထဲသို့ တိုက်ရိုက်ပို့ပေးပါ။"
+)
+PRIVATE_CHANNEL_ID = os.getenv("PRIVATE_CHANNEL_ID", "").strip()
+DB_PATH = os.getenv("DB_PATH", "onyx_store.db")
+PORT = int(os.getenv("PORT", "8080"))
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+)
+log = logging.getLogger("onyx-store")
+
+(
+    ADD_CODE_NUMBER, ADD_CODE_COVER, ADD_CODE_CAPTION, ADD_CODE_ALBUM_LINKS,
+    ADD_OF_NAME, ADD_OF_COVER,
+    EDIT_CODE_NUMBER, EDIT_CODE_COVER, EDIT_CODE_CAPTION, EDIT_CODE_ALBUM_LINKS,
+    EDIT_OF_LOOKUP, EDIT_OF_NAME, EDIT_OF_COVER,
+    MANUAL_PLAN_USER, MANUAL_PLAN_TYPE,
+    MUSIC_UPLOAD,
+) = range(16)
+
 PLANS = {
-    'VIP': {'price': 30000, 'desc': 'Licensed local content library access.\nBackup service: 1,000 Ks/month.'},
-    'VVIP': {'price': 50000, 'desc': 'Licensed content access with permitted save features.\nBackup service: 1,000 Ks/month.'},
-    'PREMIUM': {'price': 50000, 'desc': 'Premium creator library access.\nBackup service: 1,000 Ks/month.'},
+    "VIP": {
+        "price": 30000,
+        "lines": [
+            "Local leak တွေတစ်ဝကြီးကြည့်လို့ရမယ်။",
+            "Full backup ရှိတာမလို့ ပျက်မာစိတ်ပူစရာမလို။",
+            "Backup ကြေးတစ်လတစ်ထောင်ပေးသွင်းရမယ်။",
+        ],
+    },
+    "VVIP": {
+        "price": 50000,
+        "lines": [
+            "Local leak တွေတစ်ဝကြီးကြည့်လို့ရမယ်။",
+            "Save open မလို့ save ထားလို့ရမယ်။",
+            "Full backup ရှိတာမလို့ ပျက်မာစိတ်ပူစရာမလို။",
+            "Backup ကြေးတစ်လတစ်ထောင်ပေးသွင်းရမယ်။",
+        ],
+    },
+    "Onlyfans": {
+        "price": 50000,
+        "lines": [
+            "Onlyfans တွေတစ်ဝကြီးကြည့်လို့ရမယ်။",
+            "Full backup ရှိတာမလို့ ပျက်မာစိတ်ပူစရာမလို။",
+            "Backup ကြေးတစ်လတစ်ထောင်ပေးသွင်းရမယ်။",
+        ],
+    },
 }
 
-# ---------------- DB ----------------
-def conn():
-    c = sqlite3.connect(DB_PATH); c.row_factory = sqlite3.Row; return c
+PLAN_LOOKUP = {k.lower(): k for k in PLANS}
+
+# ----------------------------- DATABASE --------------------------------
+
+def db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 def init_db():
-    with conn() as c:
-        c.executescript('''
-        CREATE TABLE IF NOT EXISTS users(user_id INTEGER PRIMARY KEY, first_name TEXT DEFAULT '', username TEXT DEFAULT '', public_id TEXT UNIQUE, created_at INTEGER);
-        CREATE TABLE IF NOT EXISTS plans(user_id INTEGER, plan TEXT, active INTEGER DEFAULT 1, updated_at INTEGER, PRIMARY KEY(user_id,plan));
-        CREATE TABLE IF NOT EXISTS codes(id INTEGER PRIMARY KEY AUTOINCREMENT, code_no TEXT UNIQUE, cover_id TEXT, caption TEXT, media_ids TEXT DEFAULT '[]', created_at INTEGER);
-        CREATE TABLE IF NOT EXISTS creators(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, cover_id TEXT, created_at INTEGER);
-        CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, plan TEXT, receipt_id TEXT DEFAULT '', status TEXT DEFAULT 'AWAITING_RECEIPT', created_at INTEGER, reviewed_at INTEGER DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT DEFAULT '');
-        ''')
-        c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('music_file_id','')")
+    with db() as con:
+        con.executescript("""
+        CREATE TABLE IF NOT EXISTS users (
+            user_id INTEGER PRIMARY KEY,
+            first_name TEXT DEFAULT '',
+            username TEXT DEFAULT '',
+            public_id TEXT UNIQUE,
+            created_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS user_plans (
+            user_id INTEGER NOT NULL,
+            plan TEXT NOT NULL,
+            active INTEGER DEFAULT 1,
+            updated_at INTEGER,
+            PRIMARY KEY(user_id, plan)
+        );
+        CREATE TABLE IF NOT EXISTS codes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code_number TEXT UNIQUE NOT NULL,
+            cover_file_id TEXT DEFAULT '',
+            caption TEXT DEFAULT '',
+            media_link TEXT DEFAULT '',
+            created_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS creator_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            cover_file_id TEXT DEFAULT '',
+            created_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            plan TEXT NOT NULL,
+            receipt_file_id TEXT NOT NULL,
+            status TEXT DEFAULT 'PENDING',
+            created_at INTEGER,
+            reviewed_at INTEGER DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT DEFAULT ''
+        );
+        """)
+        con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('music_file_id','')")
+        con.execute(
+            "INSERT OR IGNORE INTO settings(key,value) VALUES('onlyfans_link',?)",
+            (ONLYFANS_INVITE_LINK,)
+        )
 
-def register_user(u):
-    with conn() as c:
-        r = c.execute('SELECT public_id FROM users WHERE user_id=?',(u.id,)).fetchone()
-        if r: pid = r['public_id']
-        else:
-            pid = str(secrets.randbelow(900000000)+100000000)
-            c.execute('INSERT INTO users(user_id,first_name,username,public_id,created_at) VALUES(?,?,?,?,?)',
-                      (u.id,u.first_name or '',u.username or '',pid,int(time.time())))
-        c.execute('UPDATE users SET first_name=?,username=? WHERE user_id=?',(u.first_name or '',u.username or '',u.id))
-        return pid
+def public_id_for(user_id):
+    with db() as con:
+        row = con.execute("SELECT public_id FROM users WHERE user_id=?", (user_id,)).fetchone()
+        if row and row["public_id"]:
+            return row["public_id"]
+        while True:
+            pid = str(secrets.randbelow(900_000_000) + 100_000_000)
+            try:
+                con.execute(
+                    "INSERT INTO users(user_id, public_id, created_at) VALUES(?,?,?)",
+                    (user_id, pid, int(time.time()))
+                )
+                return pid
+            except sqlite3.IntegrityError:
+                continue
 
-def user_plans(uid):
-    with conn() as c: return [r['plan'] for r in c.execute('SELECT plan FROM plans WHERE user_id=? AND active=1',(uid,)).fetchall()]
+def register_user(tg_user):
+    pid = public_id_for(tg_user.id)
+    with db() as con:
+        con.execute(
+            "UPDATE users SET first_name=?, username=? WHERE user_id=?",
+            (tg_user.first_name or "", tg_user.username or "", tg_user.id)
+        )
+    return pid
 
-def admin(uid): return uid in ADMIN_IDS
+def get_user_plans(user_id):
+    with db() as con:
+        rows = con.execute(
+            "SELECT plan FROM user_plans WHERE user_id=? AND active=1",
+            (user_id,)
+        ).fetchall()
+    return [r["plan"] for r in rows]
 
-# ---------------- Mini App ----------------
-web = Flask(__name__)
-PAGE = r'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><title>ONYX STORE</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+def grant_user_plan(user_id, plan):
+    with db() as con:
+        con.execute(
+            "INSERT INTO user_plans(user_id,plan,active,updated_at) VALUES(?,?,1,?) "
+            "ON CONFLICT(user_id,plan) DO UPDATE SET active=1,updated_at=excluded.updated_at",
+            (user_id, plan, int(time.time()))
+        )
+
+def get_onlyfans_link():
+    with db() as con:
+        row = con.execute("SELECT value FROM settings WHERE key='onlyfans_link'").fetchone()
+    return (row["value"] if row and row["value"] else ONLYFANS_INVITE_LINK).strip()
+
+def is_admin(user_id):
+    return int(user_id) in ADMIN_IDS
+
+# ----------------------------- MINI APP --------------------------------
+
+app = Flask(__name__)
+
+HTML = """
+<!doctype html>
+<html lang="my">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>ONYX STORE</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{color-scheme:dark;--bg:#050505;--panel:#111;--line:#292929;--white:#f5f5f5;--muted:#999}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--white);font-family:Arial,sans-serif}button{border:1px solid #eee;border-radius:12px;padding:12px 15px;background:#f4f4f4;color:#050505;font-weight:700;font-size:14px}button.dark{background:#171717;color:#fff;border-color:#333}header{padding:18px 16px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px}.profile{display:flex;align-items:center;gap:11px;min-width:0}.avatar{width:48px;height:48px;border-radius:50%;background:#222;object-fit:cover}.name{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.small{font-size:11px;color:var(--muted);margin-top:4px}.planline{font-size:11px;color:#ccc;margin-top:5px}.cart{width:45px;height:45px;font-size:19px}.tabs{display:flex;gap:8px;padding:10px 16px}.tab{flex:1;background:#141414;color:#aaa;border:1px solid #292929}.tab.active{background:#eee;color:#080808}main{padding:8px 16px 30px}.title{font-size:15px;font-weight:700;margin:10px 0 13px}.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;overflow:hidden;margin-bottom:14px}.cover{width:100%;aspect-ratio:16/9;object-fit:cover;background:#222;display:block}.body{padding:13px}.caption{font-size:13px;color:#ddd;white-space:pre-wrap;margin:0 0 12px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.creator{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden}.creator img{width:100%;aspect-ratio:1/1;object-fit:cover;background:#222;display:block}.creator .body{padding:10px}.creator .caption{font-weight:700;margin:0}.page{display:none}.page.active{display:block}.plan-card{border:1px solid #333;background:#111;border-radius:20px;aspect-ratio:4/3;padding:18px;display:flex;flex-direction:column;justify-content:space-between}.price{font-size:27px;font-weight:800;margin:10px 0}.desc{font-size:13px;line-height:1.6;color:#ccc;white-space:pre-line}.dots{display:flex;justify-content:center;gap:6px;margin:12px}.dot{width:6px;height:6px;border-radius:50%;background:#555}.dot.on{background:#fff}.options{display:grid;gap:9px;margin:15px 0}.option{padding:14px;border:1px solid #333;border-radius:13px;background:#111;display:flex;justify-content:space-between;align-items:center}.option.selected{border-color:#fff}.notice{font-size:12px;color:#aaa;line-height:1.5;margin:10px 0}.hidden{display:none!important}#toast{font-size:12px;color:#ddd;padding:10px}
-</style></head><body>
-<header><div class="profile"><img id="avatar" class="avatar" alt=""><div style="min-width:0"><div id="name" class="name">Telegram User</div><div id="uid" class="small">ID: ---------</div><div id="plans" class="planline">Plans: None</div></div></div><button class="cart" onclick="page('plans')" aria-label="Shop">🛒</button></header>
-<div class="tabs"><button id="tc" class="tab active" onclick="tab('codes')">Codes</button><button id="tg" class="tab" onclick="tab('creators')">Creator List</button></div>
-<main><section id="catalog" class="page active"><div id="codesPanel"><div class="title">Codes</div><div id="codes"></div></div><div id="creatorsPanel" class="hidden"><div class="title">Creator Library</div><div id="creators" class="grid"></div></div></section>
-<section id="plans-page" class="page"><div class="title">Choose your plan</div><div id="planCard" class="plan-card"></div><div class="dots" id="dots"></div><button style="width:100%" onclick="page('checkout')">Purchase a plan</button><button class="dark" style="width:100%;margin-top:9px" onclick="page('catalog')">Back</button></section>
-<section id="checkout-page" class="page"><div class="title">Select a plan</div><div id="options" class="options"></div><div class="notice" id="paymentText"></div><button style="width:100%" onclick="pay()">ငွေချေမည်</button><button class="dark" style="width:100%;margin-top:9px" onclick="page('plans')">Back</button></section>
-<section id="receipt-page" class="page"><div class="title">Payment Screenshot</div><p class="notice">Bot Chat သို့ပြန်သွားပြီး ငွေလွှဲ Screenshot ပို့ပါ။ Admin က စစ်ဆေးပေးပါမည်။</p><button style="width:100%" onclick="backToBot()">Bot Chat သို့ပြန်ရန်</button></section><div id="toast"></div></main>
+:root{
+  color-scheme:dark;
+  --bg:#050505;
+  --surface:#0d0d0d;
+  --card:#121212;
+  --line:#2b2b2b;
+  --white:#ffffff;
+  --soft:#d8d8d8;
+  --muted:#8e8e8e;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{
+  margin:0;
+  padding:0;
+  background:var(--bg);
+  color:var(--white);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+  min-height:100vh;
+}
+button{
+  border:1px solid var(--white);
+  border-radius:12px;
+  padding:11px 14px;
+  background:var(--white);
+  color:var(--bg);
+  font-weight:700;
+  font-size:13px;
+  cursor:pointer;
+}
+button.ghost{
+  background:var(--card);
+  color:var(--white);
+  border:1px solid var(--line);
+}
+button.locked{
+  background:#141414;
+  color:#b5b5b5;
+  border:1px solid #333;
+}
+header{
+  padding:18px 16px 12px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  background:var(--bg);
+  border-bottom:1px solid #181818;
+}
+.profile-left{
+  display:flex;
+  align-items:center;
+  gap:12px;
+  min-width:0;
+  flex:1;
+}
+.avatar{
+  width:50px;
+  height:50px;
+  border-radius:50%;
+  object-fit:cover;
+  background:#161616;
+  border:1px solid #3a3a3a;
+  flex:none;
+}
+.user-info{
+  min-width:0;
+  flex:1;
+}
+.user-name{
+  color:var(--white);
+  font-size:15px;
+  font-weight:700;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.user-id{
+  color:var(--muted);
+  font-size:11px;
+  margin-top:3px;
+  letter-spacing:0.4px;
+}
+.user-plans{
+  color:var(--soft);
+  font-size:11px;
+  margin-top:3px;
+  font-weight:600;
+}
+.cart-btn{
+  width:46px;
+  height:46px;
+  border-radius:14px;
+  background:var(--card);
+  color:var(--white);
+  border:1px solid #383838;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  font-size:18px;
+  flex:none;
+  padding:0;
+}
+.tabs{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:8px;
+  padding:12px 16px 8px;
+  background:var(--bg);
+}
+.tab{
+  background:var(--card);
+  color:#9d9d9d;
+  border:1px solid var(--line);
+  border-radius:12px;
+  padding:11px 10px;
+  font-size:13px;
+}
+.tab.active{
+  background:var(--white);
+  color:var(--bg);
+  border-color:var(--white);
+}
+main{
+  padding:8px 16px 36px;
+}
+.page{display:none}
+.page.active{display:block}
+.hidden{display:none!important}
+.code-list{
+  display:flex;
+  flex-direction:column;
+  gap:16px;
+}
+.code-card{
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:18px;
+  overflow:hidden;
+}
+.cover-16-9{
+  width:100%;
+  aspect-ratio:16/9;
+  object-fit:cover;
+  display:block;
+  background:#191919;
+}
+.card-body{
+  padding:13px 14px 14px;
+}
+.caption{
+  color:var(--soft);
+  font-size:13px;
+  line-height:1.5;
+  margin:0 0 12px;
+  white-space:pre-wrap;
+  word-break:break-word;
+}
+.code-meta{
+  color:var(--muted);
+  font-size:11px;
+  margin-bottom:6px;
+  font-weight:700;
+}
+.girl-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:12px;
+}
+.girl-card{
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:16px;
+  overflow:hidden;
+}
+.cover-1-1{
+  width:100%;
+  aspect-ratio:1/1;
+  object-fit:cover;
+  display:block;
+  background:#191919;
+}
+.girl-body{
+  padding:10px 11px 12px;
+}
+.girl-name{
+  color:var(--white);
+  font-size:13px;
+  font-weight:700;
+  margin:0;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.plan-stage{
+  touch-action:pan-y;
+  user-select:none;
+}
+.plan-card-4-3{
+  width:100%;
+  aspect-ratio:4/3;
+  min-height:250px;
+  background:var(--card);
+  border:1px solid #3c3c3c;
+  border-radius:20px;
+  padding:18px;
+  display:flex;
+  flex-direction:column;
+  justify-content:space-between;
+}
+.plan-top{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:8px;
+  border-bottom:1px solid #262626;
+  padding-bottom:10px;
+}
+.plan-title{
+  font-size:18px;
+  font-weight:800;
+  color:var(--white);
+}
+.plan-price{
+  font-size:18px;
+  font-weight:800;
+  color:var(--white);
+}
+.plan-desc{
+  margin:12px 0;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  font-size:13px;
+  line-height:1.5;
+  color:var(--soft);
+}
+.plan-nav{
+  display:flex;
+  justify-content:space-between;
+  gap:10px;
+}
+.dots{
+  display:flex;
+  justify-content:center;
+  gap:7px;
+  margin:12px 0 14px;
+}
+.dot{
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:#3b3b3b;
+}
+.dot.active{
+  background:var(--white);
+}
+.section-head{
+  font-size:14px;
+  font-weight:700;
+  color:var(--white);
+  margin:6px 0 12px;
+}
+.box-list{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  margin-bottom:14px;
+}
+.select-box{
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:14px;
+  padding:13px 14px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  cursor:pointer;
+}
+.select-box.selected{
+  border-color:var(--white);
+  background:#191919;
+}
+.box-sub{
+  font-size:12px;
+  color:var(--muted);
+  margin-top:3px;
+}
+.info-box{
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:14px;
+  padding:13px 14px;
+  font-size:13px;
+  line-height:1.6;
+  color:var(--soft);
+  white-space:pre-line;
+  margin-bottom:14px;
+}
+.empty{
+  color:var(--muted);
+  font-size:13px;
+  text-align:center;
+  padding:28px 12px;
+  border:1px dashed #252525;
+  border-radius:16px;
+}
+.toast{
+  position:fixed;
+  left:16px;
+  right:16px;
+  bottom:14px;
+  background:#1b1b1b;
+  color:var(--white);
+  border:1px solid #444;
+  border-radius:12px;
+  padding:11px 14px;
+  font-size:12px;
+  text-align:center;
+  z-index:99;
+  display:none;
+}
+.toast.show{display:block}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="profile-left">
+    <img id="avatar" class="avatar" src="" alt="Profile">
+    <div class="user-info">
+      <div id="user-name" class="user-name">Telegram User</div>
+      <div id="user-id" class="user-id">ID: ---------</div>
+      <div id="user-plans" class="user-plans">Plan: None</div>
+    </div>
+  </div>
+  <button class="cart-btn" onclick="openPlansPage()" title="Plan ဝယ်မည်">🛒</button>
+</header>
+
+<div class="tabs">
+  <button id="tab-codes" class="tab active" onclick="switchTab('codes')">Codes</button>
+  <button id="tab-onlyfans" class="tab" onclick="switchTab('onlyfans')">Onlyfans Girl List</button>
+</div>
+
+<main>
+  <!-- MAIN STORE -->
+  <section id="page-catalog" class="page active">
+    <div id="panel-codes" class="code-list"></div>
+    <div id="panel-onlyfans" class="girl-grid hidden"></div>
+  </section>
+
+  <!-- PLANS SWIPE PAGE (4:3 CARD) -->
+  <section id="page-plans" class="page">
+    <div class="section-head">Plan များ ရွေးချယ်ရန် (ဘယ်/ညာ ဆွဲကြည့်ပါ)</div>
+    <div id="plan-stage" class="plan-stage">
+      <div id="plan-card" class="plan-card-4-3"></div>
+    </div>
+    <div id="plan-dots" class="dots"></div>
+    <button style="width:100%" onclick="openCheckoutBox()">Plan ဝယ်ယူမည်</button>
+    <button class="ghost" style="width:100%;margin-top:9px" onclick="showPage('catalog')">ပြန်ထွက်မည်</button>
+  </section>
+
+  <!-- PLAN SELECTION BOX & PAYMENT -->
+  <section id="page-checkout" class="page">
+    <div class="section-head">ဝယ်ယူမည့် Plan ကို ရွေးချယ်ပါ</div>
+    <div id="plan-boxes" class="box-list"></div>
+    <button style="width:100%" onclick="proceedToPayment()">ငွေချေမည်</button>
+    <button class="ghost" style="width:100%;margin-top:9px" onclick="showPage('plans')">နောက်သို့</button>
+  </section>
+
+  <!-- PAYMENT & SCREENSHOT STEP -->
+  <section id="page-payment" class="page">
+    <div class="section-head">ငွေပေးချေမှု နှင့် Screenshot ပို့ရန်</div>
+    <div id="payment-details" class="info-box"></div>
+    <button style="width:100%" onclick="goSendScreenshot()">Screenshot ပို့ရန် Bot သို့သွားမည်</button>
+    <button class="ghost" style="width:100%;margin-top:9px" onclick="showPage('checkout')">နောက်သို့</button>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+
 <script>
-const tgapp=window.Telegram?.WebApp;tgapp?.ready();tgapp?.expand();const u=tgapp?.initDataUnsafe?.user||{};let idx=0,chosen='VIP';const p=[{name:'VIP',price:30000,desc:'Licensed local content library access.\nFull backup service.\nBackup fee: 1,000 Ks/month.'},{name:'VVIP',price:50000,desc:'Licensed content access with permitted save features.\nFull backup service.\nBackup fee: 1,000 Ks/month.'},{name:'PREMIUM',price:50000,desc:'Premium creator library access.\nFull backup service.\nBackup fee: 1,000 Ks/month.'}];
-function msg(s){document.getElementById('toast').textContent=s}function page(x){document.querySelectorAll('.page').forEach(e=>e.classList.remove('active'));document.getElementById(x==='catalog'?'catalog':x+'-page').classList.add('active');if(x==='plans')drawPlan();if(x==='checkout')drawOptions()}
-function tab(x){codesPanel.classList.toggle('hidden',x!=='codes');creatorsPanel.classList.toggle('hidden',x!=='creators');tc.classList.toggle('active',x==='codes');tg.classList.toggle('active',x==='creators')}
-function drawPlan(){let x=p[idx];planCard.innerHTML=`<div><b>${x.name}</b><div class="price">${x.price.toLocaleString()} Ks</div><div class="desc">${x.desc}</div></div><div style="display:flex;justify-content:space-between"><button class="dark" onclick="idx=(idx+2)%3;drawPlan()">‹ Previous</button><button class="dark" onclick="idx=(idx+1)%3;drawPlan()">Next ›</button></div>`;dots.innerHTML=p.map((_,i)=>`<span class="dot ${idx===i?'on':''}"></span>`).join('')}
-function drawOptions(){options.innerHTML=p.map(x=>`<div class="option ${chosen===x.name?'selected':''}" onclick="chosen='${x.name}';drawOptions()"><span><b>${x.name}</b><div class="small">${x.price.toLocaleString()} Ks</div></span><b>${chosen===x.name?'●':'○'}</b></div>`).join('')}
-async function pay(){let r=await fetch('/api/payment-request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData:tgapp?.initData||'',plan:chosen})});let d=await r.json();if(!r.ok){msg(d.error||'Authentication failed');return}paymentText.textContent=d.payment_text;page('receipt')}
-function backToBot(){tgapp?.close();msg('Bot Chat သို့ပြန်ပြီး Screenshot ပို့ပါ။')}
-function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-async function load(){if(u.first_name)name.textContent=u.first_name+(u.last_name?' '+u.last_name:'');if(u.photo_url)avatar.src=u.photo_url;let r=await fetch('/api/catalog?initData='+encodeURIComponent(tgapp?.initData||''));let d=await r.json();if(!r.ok){msg(d.error||'Open from Telegram');return}uid.textContent='ID: '+d.public_id;plans.textContent='Plans: '+(d.plans.join(', ')||'None');codes.innerHTML=d.codes.map(x=>`<article class="card"><img class="cover" src="${x.cover}" alt=""><div class="body"><p class="caption">${esc(x.caption)}</p><button class="${x.allowed?'':'dark'}" onclick="openCode('${esc(x.number)}',${x.allowed})">${x.allowed?'ကြည့်မည်':'🔒 ကြည့်မည်'}</button></div></article>`).join('')||'<p class="notice">No codes yet.</p>';creators.innerHTML=d.creators.map(x=>`<article class="creator"><img src="${x.cover}" alt=""><div class="body"><p class="caption">${esc(x.name)}</p></div></article>`).join('')||'<p class="notice">No creator items yet.</p>'}
-function openCode(n,allowed){if(!allowed){page('plans');msg('Plan ဝယ်ယူထားသူများသာ ကြည့်ရှုနိုင်ပါသည်။');return}tgapp?.sendData(JSON.stringify({action:'open_code',number:n}));tgapp?.close()}
-load();
-</script></body></html>'''
+const tg = window.Telegram?.WebApp;
+tg?.ready();
+tg?.expand();
 
-def verify_init(data):
-    if not BOT_TOKEN or not data: return None
+const tgUser = tg?.initDataUnsafe?.user || {};
+const PLANS_DATA = [
+  {
+    key: "VIP",
+    title: "VIP Plan",
+    priceText: "30000ks",
+    desc: [
+      "• Local leak တွေတစ်ဝကြီးကြည့်လို့ရမယ်။",
+      "• Full backup ရှိတာမလို့ ပျက်မာစိတ်ပူစရာမလို။",
+      "• Backup ကြေးတစ်လတစ်ထောင်ပေးသွင်းရမယ်။"
+    ]
+  },
+  {
+    key: "VVIP",
+    title: "VVIP Plan",
+    priceText: "50000ks",
+    desc: [
+      "• Local leak တွေတစ်ဝကြီးကြည့်လို့ရမယ်။",
+      "• Save open မလို့ save ထားလို့ရမယ်။",
+      "• Full backup ရှိတာမလို့ ပျက်မာစိတ်ပူစရာမလို။",
+      "• Backup ကြေးတစ်လတစ်ထောင်ပေးသွင်းရမယ်။"
+    ]
+  },
+  {
+    key: "Onlyfans",
+    title: "Onlyfans Plan",
+    priceText: "50000ks",
+    desc: [
+      "• Onlyfans တွေတစ်ဝကြီးကြည့်လို့ရမယ်။",
+      "• Full backup ရှိတာမလို့ ပျက်မာစိတ်ပူစရာမလို။",
+      "• Backup ကြေးတစ်လတစ်ထောင်ပေးသွင်းရမယ်။"
+    ]
+  }
+];
+
+let planIdx = 0;
+let selectedPlan = "VIP";
+let userPlans = [];
+let touchStartX = 0;
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
+}
+
+function showPage(name) {
+  document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
+  document.getElementById("page-" + name).classList.add("active");
+}
+
+function openPlansPage() {
+  renderPlanCard();
+  showPage("plans");
+}
+
+function openCheckoutBox() {
+  selectedPlan = PLANS_DATA[planIdx].key;
+  renderPlanBoxes();
+  showPage("checkout");
+}
+
+function switchTab(tab) {
+  const isCodes = tab === "codes";
+  document.getElementById("tab-codes").classList.toggle("active", isCodes);
+  document.getElementById("tab-onlyfans").classList.toggle("active", !isCodes);
+  document.getElementById("panel-codes").classList.toggle("hidden", !isCodes);
+  document.getElementById("panel-onlyfans").classList.toggle("hidden", isCodes);
+}
+
+function renderPlanCard() {
+  const p = PLANS_DATA[planIdx];
+  document.getElementById("plan-card").innerHTML = `
+    <div>
+      <div class="plan-top">
+        <span class="plan-title">${esc(p.title)}</span>
+        <span class="plan-price">${esc(p.priceText)}</span>
+      </div>
+      <div class="plan-desc">
+        ${p.desc.map(line => `<div>${esc(line)}</div>`).join("")}
+      </div>
+    </div>
+    <div class="plan-nav">
+      <button class="ghost" onclick="prevPlan()">‹ ဘယ်သို့</button>
+      <button class="ghost" onclick="nextPlan()">ညာသို့ ›</button>
+    </div>
+  `;
+  document.getElementById("plan-dots").innerHTML = PLANS_DATA
+    .map((_, i) => `<span class="dot ${i === planIdx ? "active" : ""}"></span>`)
+    .join("");
+}
+
+function prevPlan() {
+  planIdx = (planIdx + PLANS_DATA.length - 1) % PLANS_DATA.length;
+  renderPlanCard();
+}
+
+function nextPlan() {
+  planIdx = (planIdx + 1) % PLANS_DATA.length;
+  renderPlanCard();
+}
+
+const stage = document.getElementById("plan-stage");
+stage.addEventListener("touchstart", e => {
+  touchStartX = e.changedTouches[0].screenX;
+}, { passive: true });
+stage.addEventListener("touchend", e => {
+  const dx = e.changedTouches[0].screenX - touchStartX;
+  if (Math.abs(dx) > 40) {
+    if (dx < 0) nextPlan();
+    else prevPlan();
+  }
+}, { passive: true });
+
+function renderPlanBoxes() {
+  document.getElementById("plan-boxes").innerHTML = PLANS_DATA.map(p => {
+    const active = selectedPlan === p.key;
+    return `
+      <div class="select-box ${active ? "selected" : ""}" onclick="pickPlan('${p.key}')">
+        <div>
+          <b>${esc(p.title)}</b>
+          <div class="box-sub">${esc(p.priceText)}</div>
+        </div>
+        <div>${active ? "●" : "○"}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+function pickPlan(key) {
+  selectedPlan = key;
+  renderPlanBoxes();
+}
+
+async function proceedToPayment() {
+  const res = await fetch("/api/payment-request", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      initData: tg?.initData || "",
+      plan: selectedPlan
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.error || "ဆက်လုပ်၍မရပါ");
+    return;
+  }
+  const chosen = PLANS_DATA.find(x => x.key === selectedPlan);
+  document.getElementById("payment-details").textContent =
+    `ရွေးချယ်ထားသော Plan: ${chosen.title} (${chosen.priceText})\n\n${data.payment_text}`;
+  showPage("payment");
+}
+
+function goSendScreenshot() {
+  showToast("Bot Chat ထဲတွင် ငွေလွှဲ Screenshot ပုံကို ပို့ပေးပါ။");
+  setTimeout(() => tg?.close(), 450);
+}
+
+function handleLockedClick() {
+  showToast("Plan ဝယ်ယူသူများသာ ကြည့်ရှုနိုင်ပါမည်");
+  openPlansPage();
+}
+
+function handleViewCode(codeNumber, allowed) {
+  if (!allowed) {
+    handleLockedClick();
+    return;
+  }
+  if (tg?.sendData) {
+    tg.sendData(JSON.stringify({ action: "open_code", number: codeNumber }));
+    showToast(`Code ${codeNumber} ၏ Album ကို Telegram ထဲသို့ ပို့ပေးနေပါသည်...`);
+  } else {
+    showToast("Telegram Mini App မှ ဖွင့်ကြည့်ပါ။");
+  }
+}
+
+function esc(s) {
+  return String(s || "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+function escAttr(s) {
+  return esc(s).replace(/`/g, "");
+}
+
+async function initStore() {
+  if (tgUser.first_name) {
+    const fullName = tgUser.first_name + (tgUser.last_name ? " " + tgUser.last_name : "");
+    document.getElementById("user-name").textContent = fullName;
+  }
+  if (tgUser.photo_url) {
+    document.getElementById("avatar").src = tgUser.photo_url;
+  }
+
+  const res = await fetch("/api/catalog?initData=" + encodeURIComponent(tg?.initData || ""));
+  const data = await res.json();
+
+  document.getElementById("user-id").textContent = "ID: " + (data.public_id || "---------");
+  userPlans = data.plans || [];
+  document.getElementById("user-plans").textContent =
+    "Plan: " + (userPlans.length ? userPlans.join(", ") : "None");
+
+  const hasAnyPlan = userPlans.length > 0;
+  const codesEl = document.getElementById("panel-codes");
+  const codes = data.codes || [];
+  if (!codes.length) {
+    codesEl.innerHTML = `<div class="empty">Codes မရှိသေးပါ။</div>`;
+  } else {
+    codesEl.innerHTML = codes.map(item => {
+      const btnClass = hasAnyPlan ? "" : "locked";
+      const btnText = hasAnyPlan ? "ကြည့်မယ်" : "🔒 ကြည့်မယ်";
+      return `
+        <article class="code-card">
+          <img class="cover-16-9" src="${escAttr(item.cover || "")}" alt="Cover">
+          <div class="card-body">
+            <div class="code-meta">CODE #${esc(item.number)}</div>
+            <p class="caption">${esc(item.caption)}</p>
+            <button class="${btnClass}" style="width:100%" onclick="handleViewCode('${escAttr(item.number)}', ${hasAnyPlan})">${btnText}</button>
+          </div>
+        </article>
+      `;
+    }).join("");
+  }
+
+  const ofEl = document.getElementById("panel-onlyfans");
+  const creators = data.creators || [];
+  if (!creators.length) {
+    ofEl.innerHTML = `<div class="empty" style="grid-column:1/-1">Onlyfans Girl List မရှိသေးပါ။</div>`;
+  } else {
+    ofEl.innerHTML = creators.map(g => `
+      <article class="girl-card">
+        <img class="cover-1-1" src="${escAttr(g.cover || "")}" alt="${escAttr(g.name)}">
+        <div class="girl-body">
+          <p class="girl-name">${esc(g.name)}</p>
+        </div>
+      </article>
+    `).join("");
+  }
+}
+
+initStore();
+</script>
+</body>
+</html>
+"""
+
+def validate_webapp_init_data(init_data):
+    if not BOT_TOKEN or not init_data:
+        return None
     try:
-        d=dict(parse_qsl(data,keep_blank_values=True)); got=d.pop('hash',None)
-        if not got:return None
-        check='\n'.join(f'{k}={v}' for k,v in sorted(d.items()))
-        secret=hmac.new(b'WebAppData',BOT_TOKEN.encode(),hashlib.sha256).digest()
-        calc=hmac.new(secret,check.encode(),hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(calc,got):return None
-        if abs(int(time.time())-int(d.get('auth_date','0')))>86400:return None
-        return json.loads(d.get('user','{}'))
-    except Exception:return None
+        parsed = dict(parse_qsl(init_data, keep_blank_values=True))
+        received_hash = parsed.pop("hash", None)
+        if not received_hash:
+            return None
+        data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
+        secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        calculated = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calculated, received_hash):
+            return None
+        auth_date = int(parsed.get("auth_date", "0"))
+        if abs(int(time.time()) - auth_date) > 86400:
+            return None
+        return json.loads(parsed.get("user", "{}"))
+    except Exception:
+        return None
 
-def request_user():
-    data=request.args.get('initData','') or (request.get_json(silent=True) or {}).get('initData','')
-    return verify_init(data)
+def web_user_from_request():
+    init_data = request.args.get("initData", "") or (
+        request.get_json(silent=True) or {}
+    ).get("initData", "")
+    user = validate_webapp_init_data(init_data)
+    if not user or not user.get("id"):
+        return None
+    return user
 
-def cover_url(file_id):
-    # Serve Telegram-hosted cover through this app without exposing the bot token to JS.
-    if not file_id:return ''
+def register_web_user(uid, user):
+    class U:
+        id = uid
+        first_name = user.get("first_name", "")
+        username = user.get("username", "")
+    return register_user(U())
+
+def telegram_file_url(file_id):
+    if not file_id or not BOT_TOKEN:
+        return ""
     try:
-        import requests
-        info=requests.get(f'https://api.telegram.org/bot{BOT_TOKEN}/getFile',params={'file_id':file_id},timeout=8).json()
-        path=info.get('result',{}).get('file_path')
-        return f'/media/{path}' if path else ''
-    except Exception:return ''
+        import urllib.request
+        req = urllib.request.urlopen(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/getFile?file_id={file_id}",
+            timeout=5
+        )
+        info = json.loads(req.read().decode())
+        if info.get("ok") and info.get("result", {}).get("file_path"):
+            return f"https://api.telegram.org/file/bot{BOT_TOKEN}/{info['result']['file_path']}"
+    except Exception:
+        pass
+    return ""
 
-@web.get('/')
-def home(): return render_template_string(PAGE)
-@web.get('/health')
-def health(): return jsonify(ok=True)
-@web.get('/media/<path:file_path>')
-def media(file_path):
+@app.get("/")
+def index():
+    return render_template_string(HTML)
+
+@app.get("/health")
+def health():
+    return jsonify({"ok": True, "service": "onyx-store"})
+
+@app.get("/api/catalog")
+def catalog():
+    user = web_user_from_request()
+    if not user:
+        return jsonify({"error": "Telegram Bot ထဲမှ ဖွင့်ပါ။"}), 401
+    uid = int(user["id"])
+    public_id = register_web_user(uid, user)
+    plans = get_user_plans(uid)
+    with db() as con:
+        codes = con.execute(
+            "SELECT code_number,cover_file_id,caption FROM codes ORDER BY id DESC"
+        ).fetchall()
+        creators = con.execute(
+            "SELECT name,cover_file_id FROM creator_items ORDER BY id DESC"
+        ).fetchall()
+    return jsonify({
+        "public_id": public_id,
+        "plans": plans,
+        "codes": [{
+            "number": r["code_number"],
+            "cover": telegram_file_url(r["cover_file_id"]),
+            "caption": r["caption"],
+            "allowed": bool(plans),
+        } for r in codes],
+        "creators": [{
+            "name": r["name"],
+            "cover": telegram_file_url(r["cover_file_id"]),
+        } for r in creators],
+    })
+
+@app.post("/api/payment-request")
+def payment_request():
+    user = web_user_from_request()
+    if not user:
+        return jsonify({"error": "Telegram authentication failed."}), 401
+    payload = request.get_json(silent=True) or {}
+    raw_plan = str(payload.get("plan", "")).strip()
+    plan = PLAN_LOOKUP.get(raw_plan.lower())
+    if not plan:
+        return jsonify({"error": "Invalid plan."}), 400
+    uid = int(user["id"])
+    register_web_user(uid, user)
+    with db() as con:
+        con.execute(
+            "INSERT INTO payments(user_id,plan,receipt_file_id,status,created_at) "
+            "VALUES(?,?,?,'AWAITING_RECEIPT',?)",
+            (uid, plan, "WAITING", int(time.time()))
+        )
+    return jsonify({"ok": True, "payment_text": PAYMENT_TEXT})
+
+# ----------------------------- BOT HANDLERS ----------------------------
+
+def main_keyboard():
+    if not WEBAPP_URL:
+        return ReplyKeyboardMarkup(
+            [[KeyboardButton("Open Store (WEBAPP_URL လိုအပ်ပါသည်)")]],
+            resize_keyboard=True
+        )
+    return ReplyKeyboardMarkup(
+        [[KeyboardButton("🖤 ONYX STORE", web_app=WebAppInfo(url=WEBAPP_URL))]],
+        resize_keyboard=True
+    )
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    pid = register_user(user)
+    music_id = ""
+    with db() as con:
+        row = con.execute("SELECT value FROM settings WHERE key='music_file_id'").fetchone()
+        music_id = row["value"] if row else ""
+    await update.message.reply_text(
+        f"ONYX STORE မှ ကြိုဆိုပါသည်။\n"
+        f"Name: {user.first_name or ''}\n"
+        f"ID: {pid}\n\n"
+        f"အောက်ပါ ခလုပ်မှ Store ကို ဖွင့်ပါ။",
+        reply_markup=main_keyboard()
+    )
+    if music_id:
+        try:
+            await update.message.reply_audio(music_id)
+        except Exception:
+            log.exception("Could not send configured music")
+
+async def web_app_data(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    raw = update.effective_message.web_app_data.data
     try:
-        import requests
-        r=requests.get(f'https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}',timeout=15)
-        return Response(r.content,status=r.status_code,content_type=r.headers.get('Content-Type','image/jpeg'))
-    except Exception:return ('Media unavailable',404)
-@web.get('/api/catalog')
-def api_catalog():
-    u=request_user()
-    if not u or not u.get('id'):return jsonify(error='Telegram authentication failed. Open from the Telegram bot.'),401
-    class U: pass
-    x=U();x.id=int(u['id']);x.first_name=u.get('first_name','');x.username=u.get('username','')
-    pid=register_user(x); ps=user_plans(x.id)
-    with conn() as c:
-        cr=c.execute('SELECT code_no,cover_id,caption FROM codes ORDER BY id DESC').fetchall()
-        gr=c.execute('SELECT name,cover_id FROM creators ORDER BY id DESC').fetchall()
-    return jsonify(public_id=pid,plans=ps,codes=[{'number':r['code_no'],'cover':cover_url(r['cover_id']),'caption':r['caption'],'allowed':bool(ps)} for r in cr],creators=[{'name':r['name'],'cover':cover_url(r['cover_id'])} for r in gr])
-@web.post('/api/payment-request')
-def api_payment():
-    u=request_user();data=request.get_json(silent=True) or {};plan=str(data.get('plan','')).upper()
-    if not u or not u.get('id'):return jsonify(error='Telegram authentication failed.'),401
-    if plan not in PLANS:return jsonify(error='Invalid plan'),400
-    uid=int(u['id'])
-    class U:pass
-    x=U();x.id=uid;x.first_name=u.get('first_name','');x.username=u.get('username','');register_user(x)
-    with conn() as c:c.execute("INSERT INTO payments(user_id,plan,status,created_at) VALUES(?,?,'AWAITING_RECEIPT',?)",(uid,plan,int(time.time())))
-    return jsonify(ok=True,payment_text=PAYMENT_TEXT)
+        data = json.loads(raw)
+    except Exception:
+        return
+    if data.get("action") == "open_code":
+        number = str(data.get("number", "")).strip()
+        uid = update.effective_user.id
+        plans = get_user_plans(uid)
+        if not plans:
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton("🛒 ဝယ်မည်", web_app=WebAppInfo(url=WEBAPP_URL))
+            ]]) if WEBAPP_URL else None
+            await update.effective_message.reply_text(
+                "Plan ဝယ်ယူသူများသာ ကြည့်ရှုနိုင်ပါမည်",
+                reply_markup=kb
+            )
+            return
+        await send_code_album(context, uid, number)
 
-# ---------------- Bot handlers ----------------
-def store_keyboard():
-    if WEBAPP_URL:return ReplyKeyboardMarkup([[KeyboardButton('🖤 Open ONYX Store',web_app=WebAppInfo(url=WEBAPP_URL))]],resize_keyboard=True)
-    return ReplyKeyboardMarkup([[KeyboardButton('Mini App URL not configured')]],resize_keyboard=True)
-async def start(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
-    u=update.effective_user;pid=register_user(u)
-    await update.message.reply_text(f'Welcome to ONYX STORE\nYour ID: {pid}\n\nStore ကိုဖွင့်ပါ။',reply_markup=store_keyboard())
-    with conn() as c:r=c.execute("SELECT value FROM settings WHERE key='music_file_id'").fetchone()
-    if r and r['value']:
-        try:await update.message.reply_audio(r['value'])
-        except Exception:log.exception('Music send failed')
-async def webapp_data(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
-    try:d=json.loads(update.effective_message.web_app_data.data)
-    except Exception:return
-    if d.get('action')!='open_code':return
-    uid=update.effective_user.id;number=str(d.get('number',''))
-    if not user_plans(uid):
-        kb=InlineKeyboardMarkup([[InlineKeyboardButton('Plan ဝယ်မည်',web_app=WebAppInfo(url=WEBAPP_URL))]]) if WEBAPP_URL else None
-        await update.effective_message.reply_text('Plan ဝယ်ယူထားသူများသာ ကြည့်ရှုနိုင်ပါသည်။',reply_markup=kb);return
-    with conn() as c:r=c.execute('SELECT caption,media_ids FROM codes WHERE code_no=?',(number,)).fetchone()
-    if not r:await ctx.bot.send_message(uid,'Code မတွေ့ပါ။');return
-    ids=json.loads(r['media_ids'] or '[]')
-    await ctx.bot.send_message(uid,f'Code: {number}\n{r["caption"]}')
-    if PRIVATE_CHANNEL_ID and ids:
-        try:await ctx.bot.copy_messages(chat_id=uid,from_chat_id=int(PRIVATE_CHANNEL_ID),message_ids=[int(i) for i in ids])
-        except Exception:log.exception('copy_messages failed');await ctx.bot.send_message(uid,'Media ပို့မရပါ။ Admin ကိုဆက်သွယ်ပါ။')
-    else:await ctx.bot.send_message(uid,'ဒီ Code အတွက် Media မထည့်ရသေးပါ။')
-async def receipt(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
-    u=update.effective_user;photo=update.message.photo[-1].file_id
-    with conn() as c:r=c.execute("SELECT id,plan FROM payments WHERE user_id=? AND status='AWAITING_RECEIPT' ORDER BY id DESC LIMIT 1",(u.id,)).fetchone()
-    if not r:await update.message.reply_text('Pending payment မရှိပါ။ Mini App မှ Plan ရွေးပြီး ပြန်စပါ။');return
-    with conn() as c:c.execute("UPDATE payments SET receipt_id=?,status='PENDING' WHERE id=?",(photo,r['id']))
-    await update.message.reply_text('Screenshot လက်ခံရရှိပါပြီ။ Admin စစ်ဆေးပေးပါမည်။')
-    for aid in ADMIN_IDS:
-        try:await ctx.bot.send_photo(aid,photo,caption=f'Payment #{r["id"]}\nUser: {u.id}\nPlan: {r["plan"]}',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Approve',callback_data=f'pay:ok:{r["id"]}'),InlineKeyboardButton('Reject',callback_data=f'pay:no:{r["id"]}')]]))
-        except Exception:log.exception('Admin notification failed')
-async def review_payment(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
-    q=update.callback_query;await q.answer()
-    if not admin(q.from_user.id):return
-    _,act,pid=q.data.split(':');pid=int(pid)
-    with conn() as c:
-        r=c.execute('SELECT user_id,plan,status FROM payments WHERE id=?',(pid,)).fetchone()
-        if not r or r['status']!='PENDING':await q.edit_message_caption('Already reviewed.');return
-        if act=='ok':
-            c.execute('INSERT INTO plans(user_id,plan,active,updated_at) VALUES(?,?,1,?) ON CONFLICT(user_id,plan) DO UPDATE SET active=1,updated_at=excluded.updated_at',(r['user_id'],r['plan'],int(time.time())))
-            c.execute("UPDATE payments SET status='APPROVED',reviewed_at=? WHERE id=?",(int(time.time()),pid))
-        else:c.execute("UPDATE payments SET status='REJECTED',reviewed_at=? WHERE id=?",(int(time.time()),pid))
-    await q.edit_message_caption(f'Payment #{pid}: {act.upper()}')
-    await ctx.bot.send_message(r['user_id'],'Payment approved. Your plan is active.' if act=='ok' else 'Payment rejected. Please contact admin.')
-    if act=='ok' and r['plan']=='PREMIUM' and CREATOR_INVITE_LINK:
-        await ctx.bot.send_message(r['user_id'],f'Creator Library invitation link:\n{CREATOR_INVITE_LINK}')
+async def send_code_album(context, user_id, number):
+    with db() as con:
+        row = con.execute(
+            "SELECT caption,media_link FROM codes WHERE code_number=?",
+            (number,)
+        ).fetchone()
+    if not row:
+        await context.bot.send_message(user_id, f"Code #{number} ကို ရှာမတွေ့ပါ။")
+        return
 
-async def admin_panel(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
-    if not admin(update.effective_user.id):await update.message.reply_text('Admin only.');return
-    kb=InlineKeyboardMarkup([
-      [InlineKeyboardButton('➕ Add Code',callback_data='adm:addcode'),InlineKeyboardButton('✏️ Edit Code',callback_data='adm:editcode')],
-      [InlineKeyboardButton('➕ Add Creator',callback_data='adm:addcreator'),InlineKeyboardButton('✏️ Edit Creator',callback_data='adm:editcreator')],
-      [InlineKeyboardButton('👤 Manual Plan',callback_data='adm:manual'),InlineKeyboardButton('🎵 Set Music',callback_data='adm:music')],
-      [InlineKeyboardButton('📊 User Count',callback_data='adm:count')]])
-    await update.message.reply_text('ONYX ADMIN PANEL',reply_markup=kb)
-async def admin_action(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
-    q=update.callback_query;await q.answer()
-    if not admin(q.from_user.id):return ConversationHandler.END
-    a=q.data.split(':')[1]
-    prompts={'addcode':('Code Number ပို့ပါ။',C_CODE_NO),'editcode':('ပြင်မည့် Code Number ပို့ပါ။',E_CODE_NO),'addcreator':('Creator Name ပို့ပါ။',C_CREATOR_NAME),'editcreator':('ပြင်မည့် Creator Name ပို့ပါ။',E_CREATOR_NAME),'manual':('Plan ထည့်ပေးမည့် Telegram User ID ပို့ပါ။',MANUAL_UID),'music':('Audio file ပို့ပါ။',MUSIC)}
-    if a=='count':
-        with conn() as c:n=c.execute('SELECT COUNT(*) n FROM users').fetchone()['n']
-        await q.message.reply_text(f'Registered users: {n}');return ConversationHandler.END
-    if a in prompts:
-        text,state=prompts[a];await q.message.reply_text(text);return state
+    raw_links = [
+        line.strip()
+        for part in (row["media_link"] or "").splitlines()
+        for line in part.split(",")
+        if line.strip()
+    ]
+
+    await context.bot.send_message(
+        user_id,
+        f"📦 Code #{number}\n{row['caption'] or ''}"
+    )
+
+    if not raw_links:
+        await context.bot.send_message(user_id, "ဒီ Code အတွက် Album link မထည့်ရသေးပါ။")
+        return
+
+    for item in raw_links:
+        # Support private channel message links like https://t.me/c/1234567890/12
+        if item.startswith("https://t.me/c/"):
+            parts = item.replace("https://t.me/c/", "").split("/")
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                chat_id = int("-100" + parts[0])
+                msg_id = int(parts[1])
+                try:
+                    await context.bot.copy_message(
+                        chat_id=user_id,
+                        from_chat_id=chat_id,
+                        message_id=msg_id
+                    )
+                    continue
+                except Exception:
+                    log.exception("Failed copying channel item %s", item)
+        await context.bot.send_message(user_id, f"🔗 {item}")
+
+async def notify_plan_granted(context, user_id, plan):
+    if plan == "Onlyfans":
+        invite = get_onlyfans_link()
+        await context.bot.send_message(
+            user_id,
+            f"✅ သင့်အတွက် {plan} Plan အသက်ဝင်သွားပါပြီ။\n"
+            f"Onlyfans Channel Invite Link:\n{invite}"
+        )
+    else:
+        await context.bot.send_message(
+            user_id,
+            f"✅ သင့်အတွက် {plan} Plan အသက်ဝင်သွားပါပြီ။"
+        )
+
+async def receipt_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    photo = update.message.photo[-1].file_id
+    pid = register_user(user)
+    with db() as con:
+        row = con.execute("""
+            SELECT id,plan FROM payments
+            WHERE user_id=? AND status='AWAITING_RECEIPT'
+            ORDER BY id DESC LIMIT 1
+        """, (user.id,)).fetchone()
+        if not row:
+            await update.message.reply_text(
+                "လက်ရှိ ဝယ်ယူရန် ရွေးချယ်ထားသော Plan မရှိပါ။ Store ထဲမှ Plan ရွေးချယ်ပြီးမှ Screenshot ပို့ပါ။"
+            )
+            return
+        con.execute(
+            "UPDATE payments SET receipt_file_id=?,status='PENDING' WHERE id=?",
+            (photo, row["id"])
+        )
+
+    await update.message.reply_text("✅ Payment screenshot ပို့ပြီးပါပြီ။ Admin မှ စစ်ဆေးပေးပါမည်။")
+    for admin_id in ADMIN_IDS:
+        try:
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ Approve", callback_data=f"pay:ok:{row['id']}"),
+                InlineKeyboardButton("❌ Reject", callback_data=f"pay:no:{row['id']}")
+            ]])
+            await context.bot.send_photo(
+                admin_id,
+                photo,
+                caption=(
+                    f"🧾 Payment #{row['id']}\n"
+                    f"User: {user.first_name or ''} (@{user.username or 'none'})\n"
+                    f"TG ID: {user.id} | Random ID: {pid}\n"
+                    f"Plan: {row['plan']}"
+                ),
+                reply_markup=kb
+            )
+        except Exception:
+            log.exception("Could not notify admin %s", admin_id)
+
+async def payment_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if not is_admin(q.from_user.id):
+        return
+    _, action, payment_id = q.data.split(":")
+    with db() as con:
+        row = con.execute(
+            "SELECT user_id,plan,status FROM payments WHERE id=?",
+            (int(payment_id),)
+        ).fetchone()
+        if not row or row["status"] != "PENDING":
+            await q.edit_message_caption("Already reviewed or not found.")
+            return
+        if action == "ok":
+            grant_user_plan(row["user_id"], row["plan"])
+            con.execute(
+                "UPDATE payments SET status='APPROVED',reviewed_at=? WHERE id=?",
+                (int(time.time()), int(payment_id))
+            )
+        else:
+            con.execute(
+                "UPDATE payments SET status='REJECTED',reviewed_at=? WHERE id=?",
+                (int(time.time()), int(payment_id))
+            )
+
+    await q.edit_message_caption(f"Payment #{payment_id}: {action.upper()}")
+    if action == "ok":
+        await notify_plan_granted(context, row["user_id"], row["plan"])
+    else:
+        await context.bot.send_message(
+            row["user_id"],
+            "❌ ငွေပေးချေမှု ပယ်ချခံရပါသည်။ Admin ထံ ဆက်သွယ်ပါ။"
+        )
+
+# ----------------------------- ADMIN PANEL -----------------------------
+
+async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("Admin သာ အသုံးပြုနိုင်ပါသည်။")
+        return
+    kb = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("➕ Codes တင်မည်", callback_data="admin:addcode"),
+            InlineKeyboardButton("✏️ Codes ပြင်မည်", callback_data="admin:editcode"),
+        ],
+        [
+            InlineKeyboardButton("➕ Onlyfans တင်မည်", callback_data="admin:addof"),
+            InlineKeyboardButton("✏️ Onlyfans ပြင်မည်", callback_data="admin:editof"),
+        ],
+        [
+            InlineKeyboardButton("👤 Manual Plan ထည့်မည်", callback_data="admin:manualplan"),
+            InlineKeyboardButton("🎵 Store Music", callback_data="admin:music"),
+        ],
+        [InlineKeyboardButton("📊 User Count", callback_data="admin:count")],
+    ])
+    await update.message.reply_text("🖤 ONYX ADMIN PANEL", reply_markup=kb)
+
+async def admin_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if not is_admin(q.from_user.id):
+        return ConversationHandler.END
+    context.user_data.clear()
+    action = q.data.split(":")[1]
+
+    if action == "addcode":
+        await q.message.reply_text("Code number ထည့်ပါ။")
+        return ADD_CODE_NUMBER
+    if action == "editcode":
+        await q.message.reply_text("ပြင်မည့် Code number ထည့်ပါ။")
+        return EDIT_CODE_NUMBER
+    if action == "addof":
+        await q.message.reply_text("Onlyfans Name ထည့်ပါ။")
+        return ADD_OF_NAME
+    if action == "editof":
+        await q.message.reply_text("ပြင်မည့် Onlyfans Name ကို ထည့်ပါ။")
+        return EDIT_OF_LOOKUP
+    if action == "manualplan":
+        await q.message.reply_text("Plan ထည့်ပေးမည့် User ၏ Telegram ID (သို့) 9-digit ID ထည့်ပါ။")
+        return MANUAL_PLAN_USER
+    if action == "music":
+        await q.message.reply_text("Store ဖွင့်ချိန်တွင် ပို့မည့် Audio file ပို့ပါ။")
+        return MUSIC_UPLOAD
+    if action == "count":
+        with db() as con:
+            count = con.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+        await q.message.reply_text(f"Total users: {count}")
+        return ConversationHandler.END
     return ConversationHandler.END
-async def code_no(update,ctx):
-    ctx.user_data['code_no']=update.message.text.strip();await update.message.reply_text('Cover photo ပို့ပါ။');return C_COVER
-async def code_cover(update,ctx):
-    if not update.message.photo:await update.message.reply_text('Photo ပို့ပါ။');return C_COVER
-    ctx.user_data['cover']=update.message.photo[-1].file_id;await update.message.reply_text('Caption ပို့ပါ။');return C_CAPTION
-async def code_caption(update,ctx):
-    ctx.user_data['caption']=update.message.text;ctx.user_data['media_ids']=[]
-    await update.message.reply_text('ဒီ Code အတွက် media file/photo/video များကို တစ်ခုချင်းပို့ပါ။ ပြီးရင် /done ပို့ပါ။');return C_MEDIA
-async def collect_media(update,ctx):
-    if not PRIVATE_CHANNEL_ID:await update.message.reply_text('PRIVATE_CHANNEL_ID မသတ်မှတ်ရသေးပါ။');return C_MEDIA
-    try:
-        m=await ctx.bot.copy_message(chat_id=int(PRIVATE_CHANNEL_ID),from_chat_id=update.effective_chat.id,message_id=update.message.message_id)
-        ctx.user_data.setdefault('media_ids',[]).append(m.message_id)
-        await update.message.reply_text(f'Media သိမ်းပြီးပါပြီ ({len(ctx.user_data["media_ids"])}). နောက်ထပ်ပို့ပါ သို့မဟုတ် /done။')
-    except Exception:log.exception('copy media');await update.message.reply_text('Private Channel ထဲသို့ copy မရပါ။ Bot ကို Channel Admin ပေးထားပါ။')
-    return C_MEDIA
-async def finish_code(update,ctx):
-    d=ctx.user_data
-    with conn() as c:
-        try:c.execute('INSERT INTO codes(code_no,cover_id,caption,media_ids,created_at) VALUES(?,?,?,?,?)',(d['code_no'],d['cover'],d['caption'],json.dumps(d.get('media_ids',[])),int(time.time())))
-        except sqlite3.IntegrityError:await update.message.reply_text('ဒီ Code Number ရှိပြီးသားပါ။');ctx.user_data.clear();return ConversationHandler.END
-    await update.message.reply_text('Code တင်ပြီးပါပြီ။');ctx.user_data.clear();return ConversationHandler.END
-async def edit_code_no(update,ctx):
-    n=update.message.text.strip()
-    with conn() as c:r=c.execute('SELECT code_no FROM codes WHERE code_no=?',(n,)).fetchone()
-    if not r:await update.message.reply_text('Code မတွေ့ပါ။');return ConversationHandler.END
-    ctx.user_data['edit_no']=n;await update.message.reply_text('အသစ် Cover photo ပို့ပါ။');return E_COVER
-async def edit_cover(update,ctx):
-    if not update.message.photo:await update.message.reply_text('Photo ပို့ပါ။');return E_COVER
-    ctx.user_data['edit_cover']=update.message.photo[-1].file_id;await update.message.reply_text('အသစ် Caption ပို့ပါ။');return E_CAPTION
-async def edit_caption(update,ctx):
-    ctx.user_data['edit_caption']=update.message.text;ctx.user_data['edit_media']=[];await update.message.reply_text('Media အသစ်များပို့ပါ။ ပြီးရင် /done ပို့ပါ။');return E_MEDIA
-async def edit_media(update,ctx):
-    if not PRIVATE_CHANNEL_ID:await update.message.reply_text('PRIVATE_CHANNEL_ID မသတ်မှတ်ရသေးပါ။');return E_MEDIA
-    try:
-        m=await ctx.bot.copy_message(chat_id=int(PRIVATE_CHANNEL_ID),from_chat_id=update.effective_chat.id,message_id=update.message.message_id)
-        ctx.user_data.setdefault('edit_media',[]).append(m.message_id);await update.message.reply_text(f'Media သိမ်းပြီး ({len(ctx.user_data["edit_media"])}). /done ပို့ပါ။')
-    except Exception:await update.message.reply_text('Media copy မရပါ။');return E_MEDIA
-    return E_MEDIA
-async def finish_edit_code(update,ctx):
-    d=ctx.user_data
-    with conn() as c:c.execute('UPDATE codes SET cover_id=?,caption=?,media_ids=? WHERE code_no=?',(d['edit_cover'],d['edit_caption'],json.dumps(d.get('edit_media',[])),d['edit_no']))
-    await update.message.reply_text('Code ကို အစအဆုံးပြင်ပြီးပါပြီ။');ctx.user_data.clear();return ConversationHandler.END
-async def creator_name(update,ctx):ctx.user_data['creator_name']=update.message.text.strip();await update.message.reply_text('Cover photo ပို့ပါ။');return C_CREATOR_COVER
-async def creator_cover(update,ctx):
-    if not update.message.photo:await update.message.reply_text('Photo ပို့ပါ။');return C_CREATOR_COVER
-    with conn() as c:
-        try:c.execute('INSERT INTO creators(name,cover_id,created_at) VALUES(?,?,?)',(ctx.user_data['creator_name'],update.message.photo[-1].file_id,int(time.time())))
-        except sqlite3.IntegrityError:await update.message.reply_text('ဒီ Name ရှိပြီးသားပါ။');return ConversationHandler.END
-    await update.message.reply_text('Creator တင်ပြီးပါပြီ။');ctx.user_data.clear();return ConversationHandler.END
-async def edit_creator_name(update,ctx):
-    n=update.message.text.strip()
-    with conn() as c:r=c.execute('SELECT name FROM creators WHERE name=?',(n,)).fetchone()
-    if not r:await update.message.reply_text('Name မတွေ့ပါ။');return ConversationHandler.END
-    ctx.user_data['old_creator']=n;await update.message.reply_text('အသစ် Cover photo ပို့ပါ။');return E_CREATOR_COVER
-async def edit_creator_cover(update,ctx):
-    if not update.message.photo:await update.message.reply_text('Photo ပို့ပါ။');return E_CREATOR_COVER
-    with conn() as c:c.execute('UPDATE creators SET cover_id=? WHERE name=?',(update.message.photo[-1].file_id,ctx.user_data['old_creator']))
-    await update.message.reply_text('Creator ပြင်ပြီးပါပြီ။');ctx.user_data.clear();return ConversationHandler.END
-async def manual_uid(update,ctx):
-    try:uid=int(update.message.text.strip())
-    except ValueError:await update.message.reply_text('Telegram User ID မှန်ကန်စွာပို့ပါ။');return MANUAL_UID
-    ctx.user_data['manual_uid']=uid
-    await update.message.reply_text('Plan ရွေးပါ။',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(x,callback_data='manual:'+x) for x in PLANS]]));return ConversationHandler.END
-async def manual_plan(update,ctx):
-    q=update.callback_query;await q.answer()
-    if not admin(q.from_user.id):return
-    plan=q.data.split(':',1)[1];uid=ctx.user_data.get('manual_uid')
-    if not uid:return
-    with conn() as c:c.execute('INSERT INTO plans(user_id,plan,active,updated_at) VALUES(?,?,1,?) ON CONFLICT(user_id,plan) DO UPDATE SET active=1,updated_at=excluded.updated_at',(uid,plan,int(time.time())))
-    await q.message.reply_text(f'{uid} အတွက် {plan} ထည့်ပြီးပါပြီ။')
-    try:await ctx.bot.send_message(uid,f'Admin က သင့်အတွက် {plan} Plan ထည့်ပေးထားပါသည်။')
-    except Exception:pass
-    ctx.user_data.clear()
-async def set_music(update,ctx):
-    if not update.message.audio:await update.message.reply_text('Audio file ပို့ပါ။');return MUSIC
-    with conn() as c:c.execute("UPDATE settings SET value=? WHERE key='music_file_id'",(update.message.audio.file_id,))
-    await update.message.reply_text('Music သိမ်းပြီးပါပြီ။ /start ပြန်နှိပ်ပါ။');return ConversationHandler.END
-async def cancel(update,ctx):ctx.user_data.clear();await update.message.reply_text('Cancelled.');return ConversationHandler.END
 
-# ---------------- Run ----------------
-def run_web():web.run(host='0.0.0.0',port=PORT,debug=False,use_reloader=False)
+# Add Code flow
+async def add_code_number(update, context):
+    context.user_data["code_number"] = update.message.text.strip()
+    await update.message.reply_text("Cover picture (Photo) ပို့ပါ။")
+    return ADD_CODE_COVER
+
+async def add_code_cover(update, context):
+    if not update.message.photo:
+        await update.message.reply_text("Photo ပို့ပေးပါ။")
+        return ADD_CODE_COVER
+    context.user_data["cover"] = update.message.photo[-1].file_id
+    await update.message.reply_text("Caption ရေးပို့ပါ။")
+    return ADD_CODE_CAPTION
+
+async def add_code_caption(update, context):
+    context.user_data["caption"] = update.message.text
+    await update.message.reply_text("ဒီ Code နဲ့ပတ်သက်တဲ့ Album link များ ထည့်ပေးပါ (တစ်ကြောင်းတစ်ခု သို့မဟုတ် comma ခြား၍ ထည့်နိုင်သည်)။")
+    return ADD_CODE_ALBUM_LINKS
+
+async def add_code_links(update, context):
+    d = context.user_data
+    with db() as con:
+        try:
+            con.execute(
+                "INSERT INTO codes(code_number,cover_file_id,caption,media_link,created_at) "
+                "VALUES(?,?,?,?,?)",
+                (d["code_number"], d["cover"], d["caption"], update.message.text.strip(), int(time.time()))
+            )
+            await update.message.reply_text("✅ Code တင်ပြီးပါပြီ။ Codes tab အောက်တွင် ရောက်ရှိသွားပါပြီ။")
+        except sqlite3.IntegrityError:
+            await update.message.reply_text("❌ ဒီ Code number ရှိပြီးသားပါ။ /admin မှ ပြန်စပါ။")
+    context.user_data.clear()
+    return ConversationHandler.END
+
+# Edit Code flow
+async def edit_code_number(update, context):
+    number = update.message.text.strip()
+    with db() as con:
+        row = con.execute("SELECT id FROM codes WHERE code_number=?", (number,)).fetchone()
+    if not row:
+        await update.message.reply_text("❌ ဒီ Code number မရှိပါ။")
+        return ConversationHandler.END
+    context.user_data["edit_code_number"] = number
+    await update.message.reply_text("အသစ် Cover picture (Photo) ပို့ပါ။")
+    return EDIT_CODE_COVER
+
+async def edit_code_cover(update, context):
+    if not update.message.photo:
+        await update.message.reply_text("Photo ပို့ပေးပါ။")
+        return EDIT_CODE_COVER
+    context.user_data["edit_cover"] = update.message.photo[-1].file_id
+    await update.message.reply_text("အသစ် Caption ရေးပို့ပါ။")
+    return EDIT_CODE_CAPTION
+
+async def edit_code_caption(update, context):
+    context.user_data["edit_caption"] = update.message.text
+    await update.message.reply_text("အသစ် Album link များ ထည့်ပေးပါ။")
+    return EDIT_CODE_ALBUM_LINKS
+
+async def edit_code_links(update, context):
+    d = context.user_data
+    with db() as con:
+        con.execute(
+            "UPDATE codes SET cover_file_id=?,caption=?,media_link=? WHERE code_number=?",
+            (d["edit_cover"], d["edit_caption"], update.message.text.strip(), d["edit_code_number"])
+        )
+    await update.message.reply_text("✅ Code ကို အစအဆုံး ပြန်ပြင်ပြီးပါပြီ။")
+    context.user_data.clear()
+    return ConversationHandler.END
+
+# Add Onlyfans flow
+async def add_of_name(update, context):
+    context.user_data["of_name"] = update.message.text.strip()
+    await update.message.reply_text("Cover picture (Photo) ပို့ပါ။")
+    return ADD_OF_COVER
+
+async def add_of_cover(update, context):
+    if not update.message.photo:
+        await update.message.reply_text("Photo ပို့ပေးပါ။")
+        return ADD_OF_COVER
+    name = context.user_data["of_name"]
+    cover = update.message.photo[-1].file_id
+    with db() as con:
+        try:
+            con.execute(
+                "INSERT INTO creator_items(name,cover_file_id,created_at) VALUES(?,?,?)",
+                (name, cover, int(time.time()))
+            )
+            await update.message.reply_text("✅ Onlyfans Girl List ထဲသို့ တင်ပြီးပါပြီ။")
+        except sqlite3.IntegrityError:
+            await update.message.reply_text("❌ ဒီ Name ရှိပြီးသားပါ။")
+    context.user_data.clear()
+    return ConversationHandler.END
+
+# Edit Onlyfans flow
+async def edit_of_lookup(update, context):
+    name = update.message.text.strip()
+    with db() as con:
+        row = con.execute("SELECT id FROM creator_items WHERE name=?", (name,)).fetchone()
+    if not row:
+        await update.message.reply_text("❌ ဒီ Name မတွေ့ပါ။")
+        return ConversationHandler.END
+    context.user_data["edit_of_old_name"] = name
+    await update.message.reply_text("Name အသစ် ထည့်ပါ။")
+    return EDIT_OF_NAME
+
+async def edit_of_name(update, context):
+    context.user_data["edit_of_new_name"] = update.message.text.strip()
+    await update.message.reply_text("Cover picture အသစ် (Photo) ပို့ပါ။")
+    return EDIT_OF_COVER
+
+async def edit_of_cover(update, context):
+    if not update.message.photo:
+        await update.message.reply_text("Photo ပို့ပေးပါ။")
+        return EDIT_OF_COVER
+    old_name = context.user_data["edit_of_old_name"]
+    new_name = context.user_data["edit_of_new_name"]
+    cover = update.message.photo[-1].file_id
+    with db() as con:
+        try:
+            con.execute(
+                "UPDATE creator_items SET name=?, cover_file_id=? WHERE name=?",
+                (new_name, cover, old_name)
+            )
+            await update.message.reply_text("✅ Onlyfans item ကို ပြင်ဆင်ပြီးပါပြီ။")
+        except sqlite3.IntegrityError:
+            await update.message.reply_text("❌ ထို Name အသစ် ရှိနေပြီးသား ဖြစ်ပါသည်။")
+    context.user_data.clear()
+    return ConversationHandler.END
+
+# Manual plan flow
+async def manual_plan_user(update, context):
+    raw_id = update.message.text.strip()
+    if not raw_id.isdigit():
+        await update.message.reply_text("ဂဏန်း ID မှန်ကန်စွာ ထည့်ပါ။")
+        return MANUAL_PLAN_USER
+    uid = int(raw_id)
+    with db() as con:
+        row = con.execute("SELECT user_id FROM users WHERE user_id=? OR public_id=?", (uid, raw_id)).fetchone()
+    target_uid = row["user_id"] if row else uid
+    context.user_data["manual_uid"] = target_uid
+
+    kb = InlineKeyboardMarkup([[
+        InlineKeyboardButton(p, callback_data=f"manual:{p}")
+        for p in PLANS
+    ]])
+    await update.message.reply_text(f"User ID {target_uid} အတွက် Plan ရွေးပါ။", reply_markup=kb)
+    return MANUAL_PLAN_TYPE
+
+async def manual_plan_type(update, context):
+    q = update.callback_query
+    await q.answer()
+    if not is_admin(q.from_user.id) or not q.data.startswith("manual:"):
+        return ConversationHandler.END
+    plan = q.data.split(":")[1]
+    uid = context.user_data.get("manual_uid")
+    grant_user_plan(uid, plan)
+    await q.message.reply_text(f"✅ {uid} အတွက် {plan} Plan ထည့်ပေးပြီးပါပြီ။")
+    try:
+        await notify_plan_granted(context, uid, plan)
+    except Exception:
+        pass
+    context.user_data.clear()
+    return ConversationHandler.END
+
+async def set_music(update, context):
+    if not update.message.audio:
+        await update.message.reply_text("Audio file ပို့ပေးပါ။")
+        return MUSIC_UPLOAD
+    with db() as con:
+        con.execute("UPDATE settings SET value=? WHERE key='music_file_id'", (update.message.audio.file_id,))
+    await update.message.reply_text("✅ Store music သိမ်းပြီးပါပြီ။")
+    return ConversationHandler.END
+
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.clear()
+    await update.message.reply_text("Cancelled.")
+    return ConversationHandler.END
+
+# ----------------------------- STARTUP ---------------------------------
+
+def run_flask():
+    app.run(host="0.0.0.0", port=PORT, debug=False, use_reloader=False)
+
 def main():
-    if not BOT_TOKEN:raise SystemExit('BOT_TOKEN environment variable မထည့်ရသေးပါ။')
-    if not ADMIN_IDS:raise SystemExit('ADMIN_IDS environment variable မထည့်ရသေးပါ။')
-    init_db();threading.Thread(target=run_web,daemon=True).start()
-    app=Application.builder().token(BOT_TOKEN).build()
-    app.add_handler(CommandHandler('start',start));app.add_handler(CommandHandler('admin',admin_panel))
-    app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA,webapp_data))
-    app.add_handler(CallbackQueryHandler(review_payment,pattern=r'^pay:'))
-    app.add_handler(CallbackQueryHandler(manual_plan,pattern=r'^manual:'))
-    conv=ConversationHandler(entry_points=[CallbackQueryHandler(admin_action,pattern=r'^adm:')],states={
-      C_CODE_NO:[MessageHandler(filters.TEXT & ~filters.COMMAND,code_no)],C_COVER:[MessageHandler(filters.PHOTO,code_cover)],C_CAPTION:[MessageHandler(filters.TEXT & ~filters.COMMAND,code_caption)],C_MEDIA:[MessageHandler(filters.ALL & ~filters.COMMAND,collect_media)],
-      E_CODE_NO:[MessageHandler(filters.TEXT & ~filters.COMMAND,edit_code_no)],E_COVER:[MessageHandler(filters.PHOTO,edit_cover)],E_CAPTION:[MessageHandler(filters.TEXT & ~filters.COMMAND,edit_caption)],E_MEDIA:[MessageHandler(filters.ALL & ~filters.COMMAND,edit_media)],
-      C_CREATOR_NAME:[MessageHandler(filters.TEXT & ~filters.COMMAND,creator_name)],C_CREATOR_COVER:[MessageHandler(filters.PHOTO,creator_cover)],E_CREATOR_NAME:[MessageHandler(filters.TEXT & ~filters.COMMAND,edit_creator_name)],E_CREATOR_COVER:[MessageHandler(filters.PHOTO,edit_creator_cover)],MANUAL_UID:[MessageHandler(filters.TEXT & ~filters.COMMAND,manual_uid)],MUSIC:[MessageHandler(filters.AUDIO,set_music)]},fallbacks=[CommandHandler('cancel',cancel),CommandHandler('done',finish_code),CommandHandler('done',finish_edit_code)],per_user=True,per_chat=True)
-    # /done handler dispatches based on active state using a dedicated handler below.
-    async def done(update,ctx):
-        if 'edit_no' in ctx.user_data:return await finish_edit_code(update,ctx)
-        if 'code_no' in ctx.user_data:return await finish_code(update,ctx)
-        await update.message.reply_text('လုပ်ဆောင်နေသော upload မရှိပါ။');return ConversationHandler.END
-    conv.fallbacks=[CommandHandler('cancel',cancel),CommandHandler('done',done)]
-    app.add_handler(conv)
-    # Keep receipt handler after the admin conversation so admin cover photos are not mistaken for receipts.
-    app.add_handler(MessageHandler(filters.PHOTO,receipt))
-    log.info('ONYX STORE running on port %s',PORT)
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
-if __name__=='__main__':main()
+    if not BOT_TOKEN:
+        raise SystemExit("Set BOT_TOKEN environment variable first.")
+    if not ADMIN_IDS:
+        raise SystemExit("Set ADMIN_IDS or ADMIN_TELEGRAM_ID environment variable first.")
+    init_db()
+
+    threading.Thread(target=run_flask, daemon=True).start()
+
+    application = Application.builder().token(BOT_TOKEN).build()
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("admin", admin_panel))
+    application.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, web_app_data))
+    application.add_handler(MessageHandler(filters.PHOTO, receipt_photo))
+    application.add_handler(CallbackQueryHandler(payment_review, pattern=r"^pay:"))
+
+    conv = ConversationHandler(
+        entry_points=[CallbackQueryHandler(admin_actions, pattern=r"^admin:")],
+        states={
+            ADD_CODE_NUMBER: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_code_number)],
+            ADD_CODE_COVER: [MessageHandler(filters.PHOTO, add_code_cover)],
+            ADD_CODE_CAPTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_code_caption)],
+            ADD_CODE_ALBUM_LINKS: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_code_links)],
+
+            EDIT_CODE_NUMBER: [MessageHandler(filters.TEXT & ~filters.COMMAND, edit_code_number)],
+            EDIT_CODE_COVER: [MessageHandler(filters.PHOTO, edit_code_cover)],
+            EDIT_CODE_CAPTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, edit_code_caption)],
+            EDIT_CODE_ALBUM_LINKS: [MessageHandler(filters.TEXT & ~filters.COMMAND, edit_code_links)],
+
+            ADD_OF_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_of_name)],
+            ADD_OF_COVER: [MessageHandler(filters.PHOTO, add_of_cover)],
+
+            EDIT_OF_LOOKUP: [MessageHandler(filters.TEXT & ~filters.COMMAND, edit_of_lookup)],
+            EDIT_OF_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, edit_of_name)],
+            EDIT_OF_COVER: [MessageHandler(filters.PHOTO, edit_of_cover)],
+
+            MANUAL_PLAN_USER: [MessageHandler(filters.TEXT & ~filters.COMMAND, manual_plan_user)],
+            MANUAL_PLAN_TYPE: [CallbackQueryHandler(manual_plan_type, pattern=r"^manual:")],
+            MUSIC_UPLOAD: [MessageHandler(filters.AUDIO, set_music)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+        per_user=True,
+        per_chat=True,
+    )
+    application.add_handler(conv)
+    log.info("ONYX STORE starting on port %s", PORT)
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
+
+if __name__ == "__main__":
+    main()
